@@ -6,7 +6,6 @@ import pytest
 from app.agents.graph import execute_multi_agent_query
 from app.services.analytics_service import analyze_dataframe_and_build_chart
 from app.services.sql_security import SQLValidationError, validate_and_prepare_sql
-from tests.conftest import TestingSessionLocal
 
 
 def _register(client, email: str, org_name: str, password: str = "StrongPass123!"):
@@ -296,7 +295,7 @@ def test_persistent_memory_run1_vs_run2_improvement(client):
     assert any(p["pref_key"] == "safety_stock_days" and p["pref_value"] == "10" for p in mem_ov["preferences"])
 
 
-def test_langgraph_multi_agent_pipeline_with_mocked_llm(client):
+def test_langgraph_multi_agent_pipeline_with_mocked_llm(client, db_session_factory):
     login = client.post("/api/auth/login", json={"email": "admin_a@example.com", "password": "StrongPass123!"}).json()
     org_id = login["user"]["organization_id"]
     user_id = login["user"]["id"]
@@ -325,7 +324,7 @@ def test_langgraph_multi_agent_pipeline_with_mocked_llm(client):
         def invoke(self, _messages):
             return AIMessage(content="Top selling products calculated from verified database sales records.")
 
-    db = TestingSessionLocal()
+    db = db_session_factory()
     try:
         with patch("app.agents.graph.get_chat_model", return_value=(FakeLLM(), "mock/test-llm")):
             res = execute_multi_agent_query(

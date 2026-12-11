@@ -5,15 +5,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-# Use an isolated temp SQLite database for tests
 _tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _tmp_db.close()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.name}"
+os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.name.replace(chr(92), '/')}"
 os.environ["SECRET_KEY"] = "test-secret-key-at-least-32-chars-long"
 os.environ["GOOGLE_API_KEY"] = ""
 os.environ["OPENAI_API_KEY"] = ""
 
 from app.core.database import Base, get_db, get_readonly_db  # noqa: E402
+import app.models  # noqa: E402, F401
 from app.main import app  # noqa: E402
 from app.services.seed_service import ensure_default_roles  # noqa: E402
 
@@ -51,3 +51,8 @@ def client():
     with TestClient(app) as c:
         yield c
     Base.metadata.drop_all(bind=test_engine)
+
+
+@pytest.fixture(scope="module")
+def db_session_factory():
+    return TestingSessionLocal

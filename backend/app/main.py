@@ -12,6 +12,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.log_safe_startup_status()
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:

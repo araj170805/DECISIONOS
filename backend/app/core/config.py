@@ -1,7 +1,15 @@
 from functools import lru_cache
+import logging
 from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger("decisionos.config")
+
+PLACEHOLDER_SECRETS = (
+    "dev-only-insecure",
+    "replace-with-a-strong",
+)
 
 
 class Settings(BaseSettings):
@@ -52,9 +60,34 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.ENVIRONMENT == "production" and "dev-only-insecure" in self.SECRET_KEY:
-            raise ValueError("SECRET_KEY must be set to a secure random string in production.")
+        if self.ENVIRONMENT in ("production", "staging") and any(
+            p in self.SECRET_KEY for p in PLACEHOLDER_SECRETS
+        ):
+            raise ValueError(
+                "SECRET_KEY must be replaced with a secure random value in staging/production."
+            )
+        if not self.DATABASE_URL.strip():
+            raise ValueError("DATABASE_URL is mandatory and cannot be empty.")
+        if not self.FRONTEND_URL.strip():
+            raise ValueError("FRONTEND_URL is mandatory and cannot be empty.")
         return self
+
+    def log_safe_startup_status(self) -> dict:
+        """Logs integration readiness without ever printing secret values."""
+        status = {
+            "environment": self.ENVIRONMENT,
+            "database_engine": "postgresql" if self.is_postgres else "sqlite",
+            "secret_key_configured": not any(p in self.SECRET_KEY for p in PLACEHOLDER_SECRETS),
+            "ai_provider": self.active_ai_provider or "not_configured",
+            "maps_provider": "google_maps" if self.GOOGLE_MAPS_API_KEY else "osm_osrm",
+            "redis_configured": bool(self.REDIS_URL),
+        }
+        logger.info("DecisionOS startup environment check: %s", status)
+        if not status["secret_key_configured"]:
+            logger.warning(
+                "Using placeholder SECRET_KEY in development. Run scripts/setup-env.ps1 to generate a unique secret."
+            )
+        return status
 
     @property
     def active_ai_provider(self) -> str | None:
