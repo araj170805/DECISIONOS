@@ -56,22 +56,23 @@ def get_dashboard_overview(
     range: str = Query(default="30d", pattern="^(today|7d|30d|90d|custom)$"),
     start_date: str | None = None,
     end_date: str | None = None,
+    warehouse_id: str | None = None,
     db: Session = Depends(get_db),
 ):
     org_id = ctx.organization_id
     org = db.scalar(select(Organization).where(Organization.id == org_id))
     dt_start, dt_end = _resolve_date_range(range, start_date, end_date)
+    warehouses = db.scalars(select(Warehouse).where(Warehouse.organization_id == org_id)).all()
 
     # 1. Revenue & Sales metrics in selected date range
-    sales_rows = db.scalars(
-        select(Sale)
-        .where(
-            Sale.organization_id == org_id,
-            Sale.sale_date >= dt_start,
-            Sale.sale_date <= dt_end,
-        )
-        .order_by(Sale.sale_date.asc())
-    ).all()
+    sales_stmt = select(Sale).where(
+        Sale.organization_id == org_id,
+        Sale.sale_date >= dt_start,
+        Sale.sale_date <= dt_end,
+    )
+    if warehouse_id:
+        sales_stmt = sales_stmt.where(Sale.warehouse_id == warehouse_id)
+    sales_rows = db.scalars(sales_stmt.order_by(Sale.sale_date.asc())).all()
 
     total_revenue = round(sum(s.total_amount for s in sales_rows), 2)
     total_cost = round(sum(s.total_cost for s in sales_rows), 2)
@@ -97,30 +98,31 @@ def get_dashboard_overview(
     )
 
     # 2. Orders count in period + recent orders
-    total_orders = int(
-        db.scalar(
-            select(func.count(Order.id)).where(
-                Order.organization_id == org_id,
-                Order.order_date >= dt_start,
-                Order.order_date <= dt_end,
-            )
-        )
-        or 0
+    order_count_stmt = select(func.count(Order.id)).where(
+        Order.organization_id == org_id,
+        Order.order_date >= dt_start,
+        Order.order_date <= dt_end,
     )
+    if warehouse_id:
+        order_count_stmt = order_count_stmt.where(Order.warehouse_id == warehouse_id)
+    total_orders = int(db.scalar(order_count_stmt) or 0)
+    recent_orders_stmt = select(Order).where(Order.organization_id == org_id)
+    if warehouse_id:
+        recent_orders_stmt = recent_orders_stmt.where(Order.warehouse_id == warehouse_id)
     recent_orders = db.scalars(
-        select(Order)
-        .where(Order.organization_id == org_id)
-        .order_by(desc(Order.order_date))
-        .limit(6)
+        recent_orders_stmt.order_by(desc(Order.order_date)).limit(6)
     ).all()
 
     # 3. Inventory Value & Health breakdown
-    inv_rows = db.execute(
+    inv_stmt = (
         select(Inventory, Product, Warehouse)
         .join(Product, Inventory.product_id == Product.id)
         .join(Warehouse, Inventory.warehouse_id == Warehouse.id)
         .where(Inventory.organization_id == org_id)
-    ).all()
+    )
+    if warehouse_id:
+        inv_stmt = inv_stmt.where(Inventory.warehouse_id == warehouse_id)
+    inv_rows = db.execute(inv_stmt).all()
 
     total_inventory_value = 0.0
     healthy_count = 0
@@ -259,6 +261,7 @@ def get_dashboard_overview(
         "is_demo_environment": bool(org and org.has_demo_data),
         "organization_name": org.name if org else "",
         "currency": org.currency if org else "USD",
+        "warehouses": [{"id": w.id, "name": w.name, "code": w.code} for w in warehouses],
         "date_range": {
             "key": range,
             "start": dt_start.isoformat(),

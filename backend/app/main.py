@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.api import analyst, auth, dashboard, data_sources, forecast, inventory, logistics, memory, orders
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine, get_db
+from app.core.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.services.seed_service import ensure_default_roles
 
 settings = get_settings()
@@ -31,12 +34,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_URL, "http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=list({settings.FRONTEND_URL, "http://localhost:3000", "http://127.0.0.1:3000"}),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(auth.router)
@@ -51,9 +56,14 @@ app.include_router(memory.router)
 
 
 @app.get("/health", tags=["Health"])
-def health_check():
+def health_check(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
     return {
         "status": "ok",
+        "database": "connected",
         "service": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "ai_provider": settings.active_ai_provider or "not_configured",

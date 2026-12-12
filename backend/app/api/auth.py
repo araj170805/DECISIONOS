@@ -25,6 +25,7 @@ from app.schemas.auth import (
     TeamMemberInvite,
     TeamMemberOut,
     UpdateOrganizationRequest,
+    UpdateProfileRequest,
     UserProfile,
 )
 from app.services.seed_service import ensure_default_roles, seed_demo_organization
@@ -94,7 +95,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     )
     db.commit()
 
-    token = create_access_token(user.id, org.id, admin_role.name)
+    token = create_access_token(user.id, org.id, admin_role.name, token_version=user.token_version)
     return AuthResponse(access_token=token, user=_build_profile(user, org, admin_role.name))
 
 
@@ -125,12 +126,19 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
         )
 
     _, org, role = membership
-    token = create_access_token(user.id, org.id, role.name)
+    token = create_access_token(user.id, org.id, role.name, token_version=user.token_version)
     return AuthResponse(access_token=token, user=_build_profile(user, org, role.name))
 
 
 @router.post("/auth/logout")
-def logout(ctx: Annotated[CurrentContext, Depends(get_current_context)]):
+def logout(
+    ctx: Annotated[CurrentContext, Depends(get_current_context)],
+    db: Session = Depends(get_db),
+):
+    user = db.scalar(select(User).where(User.id == ctx.user_id))
+    if user:
+        user.token_version = (user.token_version or 1) + 1
+        db.commit()
     return {"status": "logged_out", "user_id": ctx.user_id}
 
 
@@ -141,6 +149,25 @@ def get_me(
 ):
     org = db.scalar(select(Organization).where(Organization.id == ctx.organization_id))
     return _build_profile(ctx.user, org, ctx.role)
+
+
+@router.patch("/auth/me", response_model=UserProfile)
+def update_me(
+    payload: UpdateProfileRequest,
+    ctx: Annotated[CurrentContext, Depends(get_current_context)],
+    db: Session = Depends(get_db),
+):
+    user = db.scalar(select(User).where(User.id == ctx.user_id))
+    if payload.full_name is not None:
+        user.full_name = payload.full_name.strip()
+    if payload.new_password:
+        if not payload.current_password or not verify_password(payload.current_password, user.hashed_password):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+        user.hashed_password = hash_password(payload.new_password)
+    db.commit()
+    db.refresh(user)
+    org = db.scalar(select(Organization).where(Organization.id == ctx.organization_id))
+    return _build_profile(user, org, ctx.role)
 
 
 @router.post("/auth/demo-seed")

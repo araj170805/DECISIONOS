@@ -1,17 +1,24 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Building2, PackageCheck, TrendingUp } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Building2, PackageCheck, SlidersHorizontal, TrendingUp } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AppShell } from "@/components/AppShell";
-import { Badge, Card, ErrorState, Skeleton } from "@/components/ui/Primitives";
+import { Badge, Button, Card, ErrorState, Skeleton } from "@/components/ui/Primitives";
+import { useToast } from "@/components/ui/ToastProvider";
 import { apiFetch } from "@/lib/api";
 
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustDelta, setAdjustDelta] = useState("10");
+  const [adjustType, setAdjustType] = useState("ADJUSTMENT");
+  const [adjustNotes, setAdjustNotes] = useState("");
 
   const { data, isLoading, error } = useQuery<{
     product: {
@@ -62,6 +69,29 @@ export default function ProductDetailPage() {
     queryFn: () => apiFetch(`/api/inventory/products/${id}`),
   });
 
+  const adjustMutation = useMutation({
+    mutationFn: () =>
+      apiFetch("/api/inventory/adjust", {
+        method: "POST",
+        body: JSON.stringify({
+          product_id: id,
+          quantity_change: parseInt(adjustDelta, 10) || 0,
+          movement_type: adjustType,
+          notes: adjustNotes,
+        }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["inventory-product", id] });
+      queryClient.invalidateQueries({ queryKey: ["inventory-products"] });
+      setAdjustOpen(false);
+      setAdjustNotes("");
+      toast({ title: "Stock adjusted", type: "success" });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Adjustment failed", description: err.message, type: "error" });
+    },
+  });
+
   return (
     <AppShell>
       <div className="space-y-6">
@@ -87,7 +117,7 @@ export default function ProductDetailPage() {
                   {data.product.sku} • {data.product.category_name} • {data.product.warehouse_name}
                 </p>
               </div>
-              <div className="flex gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
                 <Card className="px-4 py-2.5">
                   <div className="text-[#64748B]">Cost / Selling</div>
                   <div className="font-bold text-[#172033]">
@@ -98,6 +128,9 @@ export default function ProductDetailPage() {
                   <div className="text-[#64748B]">Current Stock</div>
                   <div className="font-bold text-[#172033]">{data.product.current_stock} units</div>
                 </Card>
+                <Button size="sm" onClick={() => setAdjustOpen(true)}>
+                  <SlidersHorizontal className="h-3.5 w-3.5" /> Adjust Stock
+                </Button>
               </div>
             </div>
 
@@ -192,6 +225,54 @@ export default function ProductDetailPage() {
           </>
         )}
       </div>
+
+      {adjustOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172033]/30 p-4">
+          <Card className="w-full max-w-md p-6 space-y-4">
+            <h2 className="text-base font-bold text-[#172033]">Adjust Inventory Stock</h2>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-semibold block mb-1">Movement Type</label>
+                <select
+                  value={adjustType}
+                  onChange={(e) => setAdjustType(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+                >
+                  <option value="ADJUSTMENT">ADJUSTMENT</option>
+                  <option value="IN">IN (Restock)</option>
+                  <option value="OUT">OUT (Write-off / Dispatch)</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Quantity Delta (use negative e.g. -5 to deduct)</label>
+                <input
+                  type="number"
+                  value={adjustDelta}
+                  onChange={(e) => setAdjustDelta(e.target.value)}
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Reason / Notes</label>
+                <input
+                  value={adjustNotes}
+                  onChange={(e) => setAdjustNotes(e.target.value)}
+                  placeholder="Cycle count adjustment..."
+                  className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setAdjustOpen(false)}>
+                Cancel
+              </Button>
+              <Button onClick={() => adjustMutation.mutate()} loading={adjustMutation.isPending}>
+                Apply Adjustment
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
     </AppShell>
   );
 }

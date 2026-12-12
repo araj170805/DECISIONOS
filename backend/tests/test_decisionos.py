@@ -91,6 +91,13 @@ def test_auth_rbac_and_org_isolation(client):
     )
     assert forbidden_create.status_code == 403
 
+    # Verify logout revokes existing JWT token server-side
+    assert client.post("/api/auth/logout", headers={"Authorization": f"Bearer {analyst_tok}"}).status_code == 200
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {analyst_tok}"}).status_code == 401
+    # Re-login analyst for subsequent tests
+    analyst_tok = client.post("/api/auth/login", json={"email": "analyst@example.com", "password": "Password123!"}).json()["access_token"]
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {analyst_tok}"}).status_code == 200
+
 
 def test_inventory_crud_and_csv_import(client):
     login = client.post("/api/auth/login", json={"email": "admin_a@example.com", "password": "StrongPass123!"}).json()

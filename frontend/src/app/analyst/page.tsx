@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Code2,
   Database,
+  Download,
   History,
   Loader2,
   MessageSquarePlus,
@@ -17,6 +18,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Table2,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { ChartConfig, DynamicChart } from "@/components/DynamicChart";
@@ -53,7 +55,31 @@ function AnalystWorkspaceInner() {
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [selectedMsg, setSelectedMsg] = useState<AnalystMessage | null>(null);
+  const [showTableFor, setShowTableFor] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState(initialQ);
+
+  const exportCsv = (rows: Record<string, unknown>[], filename = "decisionos-analysis.csv") => {
+    if (!rows.length) return;
+    const cols = Object.keys(rows[0]);
+    const csvLines = [
+      cols.join(","),
+      ...rows.map((r) =>
+        cols
+          .map((c) => {
+            const val = String(r[c] ?? "").replace(/"/g, '""');
+            return `"${val}"`;
+          })
+          .join(",")
+      ),
+    ];
+    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const { data: statusData } = useQuery<{
     llm_configured: boolean;
@@ -339,8 +365,40 @@ function AnalystWorkspaceInner() {
               <p className="text-sm text-[#172033] whitespace-pre-wrap leading-relaxed">{m.content}</p>
 
               {m.chart_config && (
-                <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-white p-4">
-                  <DynamicChart config={m.chart_config} />
+                <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-white p-4 space-y-3">
+                  <div className="flex items-center justify-end gap-2">
+                    {m.data_preview && m.data_preview.length > 0 && (
+                      <>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShowTableFor((prev) => ({ ...prev, [m.id]: !prev[m.id] }));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                        >
+                          <Table2 className="h-3 w-3" />
+                          {showTableFor[m.id] ? "Show Chart" : "View Table"}
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportCsv(m.data_preview || []);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                        >
+                          <Download className="h-3 w-3" />
+                          Export CSV
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <DynamicChart
+                    config={
+                      showTableFor[m.id] && m.data_preview
+                        ? { ...m.chart_config, type: "table", data: m.data_preview }
+                        : m.chart_config
+                    }
+                  />
                 </div>
               )}
             </div>

@@ -40,6 +40,7 @@ interface DashboardOverview {
   is_demo_environment: boolean;
   organization_name: string;
   currency: string;
+  warehouses?: { id: string; name: string; code: string }[];
   kpis: {
     total_revenue: number;
     revenue_delta_pct: number;
@@ -114,17 +115,18 @@ export default function DashboardPage() {
   const queryClient = useQueryClient();
 
   const [range, setRange] = useState("30d");
+  const [warehouseId, setWarehouseId] = useState("");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [quickQuery, setQuickQuery] = useState("");
 
   const queryParams =
     range === "custom" && customStart && customEnd
-      ? `?range=custom&start_date=${encodeURIComponent(customStart)}&end_date=${encodeURIComponent(customEnd)}`
-      : `?range=${range}`;
+      ? `?range=custom&start_date=${encodeURIComponent(customStart)}&end_date=${encodeURIComponent(customEnd)}${warehouseId ? `&warehouse_id=${encodeURIComponent(warehouseId)}` : ""}`
+      : `?range=${range}${warehouseId ? `&warehouse_id=${encodeURIComponent(warehouseId)}` : ""}`;
 
   const { data, isLoading, error, refetch } = useQuery<DashboardOverview>({
-    queryKey: ["dashboard", range, customStart, customEnd],
+    queryKey: ["dashboard", range, warehouseId, customStart, customEnd],
     queryFn: () => apiFetch<DashboardOverview>(`/api/dashboard/overview${queryParams}`),
   });
 
@@ -180,6 +182,21 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {data?.warehouses && data.warehouses.length > 0 && (
+              <select
+                aria-label="Filter by warehouse"
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                className="rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#172033]"
+              >
+                <option value="">All Warehouses</option>
+                {data.warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-white p-1">
               {DATE_RANGES.map((r) => (
                 <button

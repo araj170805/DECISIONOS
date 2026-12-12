@@ -25,7 +25,7 @@ if ((Test-Path $RootEnv) -and (-not $Force)) {
     $content = Get-Content -Raw -Path $RootExample
     $secret = New-RandomHexSecret
     $content = $content -replace "replace-with-a-strong-64-char-random-secret-key", $secret
-    Set-Content -Path $RootEnv -Value $content -Encoding UTF8 -NoNewline
+    [System.IO.File]::WriteAllText($RootEnv, $content, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "[DecisionOS] Created .env with a freshly generated SECRET_KEY (SQLite local dev default)."
 }
 

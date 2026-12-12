@@ -1,7 +1,7 @@
 from functools import lru_cache
 import logging
 from typing import Literal
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("decisionos.config")
@@ -14,7 +14,7 @@ PLACEHOLDER_SECRETS = (
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=("../.env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     # AI Provider
     AI_PROVIDER: Literal["gemini", "openai"] = "gemini"
     GOOGLE_API_KEY: str | None = None
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash"
     OPENAI_API_KEY: str | None = None
     OPENAI_MODEL: str = "gpt-4o-mini"
 
@@ -57,6 +57,38 @@ class Settings(BaseSettings):
     # SQL Safety Limits
     ANALYST_QUERY_TIMEOUT_SECONDS: int = 10
     ANALYST_MAX_ROWS: int = 500
+
+    @field_validator(
+        "DATABASE_URL",
+        "SECRET_KEY",
+        "FRONTEND_URL",
+        "GOOGLE_API_KEY",
+        "OPENAI_API_KEY",
+        "GOOGLE_MAPS_API_KEY",
+        "LANGSMITH_API_KEY",
+        "GEMINI_MODEL",
+        "OPENAI_MODEL",
+        mode="before",
+    )
+    @classmethod
+    def strip_quotes_and_whitespace(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1].strip()
+        return v
+
+    @field_validator("DATABASE_URL", mode="after")
+    @classmethod
+    def normalize_database_url(cls, v: str) -> str:
+        # Handle accidental "DATABASE_URL=..." paste inside value
+        if v.startswith("DATABASE_URL="):
+            v = v[len("DATABASE_URL=") :].strip().strip('"').strip("'")
+        if v.startswith("postgres://"):
+            v = "postgresql+psycopg://" + v[len("postgres://") :]
+        elif v.startswith("postgresql://"):
+            v = "postgresql+psycopg://" + v[len("postgresql://") :]
+        return v
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":

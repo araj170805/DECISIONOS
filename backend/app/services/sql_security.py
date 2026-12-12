@@ -45,14 +45,14 @@ FORBIDDEN_KEYWORDS = {
     "REINDEX",
 }
 
-FORBIDDEN_TABLES = {
-    "users",
-    "organizations",
-    "organization_members",
-    "roles",
-    "sqlite_master",
-    "pg_catalog",
-    "information_schema",
+FORBIDDEN_FUNCTIONS = {
+    "pg_sleep",
+    "dblink",
+    "lo_import",
+    "lo_export",
+    "pg_read_file",
+    "pg_ls_dir",
+    "load_extension",
 }
 
 
@@ -79,17 +79,30 @@ def get_analyst_schema_description() -> str:
 """
 
 
+def _extract_cte_names(sql: str) -> set[str]:
+    return {m.lower() for m in re.findall(r"(?:WITH|,)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+AS\s*\(", sql, flags=re.IGNORECASE)}
+
+
+def _extract_referenced_tables(sql: str) -> set[str]:
+    # Strip quoted string literals before extracting FROM / JOIN targets
+    stripped = re.sub(r"'[^']*'", "''", sql)
+    matches = re.findall(r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_\.]*)", stripped, flags=re.IGNORECASE)
+    tables = set()
+    for m in matches:
+        # Take unqualified or schema-qualified table name
+        tables.add(m.lower())
+    return tables
+
+
 def validate_and_prepare_sql(raw_sql: str, max_rows: int = 500) -> str:
     if not raw_sql or not raw_sql.strip():
         raise SQLValidationError("SQL query is empty.")
 
     cleaned = raw_sql.strip()
-    # Strip markdown fences if present
     cleaned = re.sub(r"^```(?:sql)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     cleaned = cleaned.rstrip(";").strip()
 
-    # Block SQL comments to prevent smuggling
     if "--" in cleaned or "/*" in cleaned or "*/" in cleaned:
         raise SQLValidationError("SQL comments (-- or /* */) are not permitted.")
 
@@ -102,28 +115,32 @@ def validate_and_prepare_sql(raw_sql: str, max_rows: int = 500) -> str:
     if stmt_type != "SELECT":
         raise SQLValidationError(f"Only SELECT statements are permitted (received: {stmt_type}).")
 
-    # Tokenize and check forbidden keywords & tables
-    upper_tokens = [
-        tok.value.upper()
-        for tok in stmt.flatten()
-        if not tok.is_whitespace
-    ]
+    upper_tokens = [tok.value.upper() for tok in stmt.flatten() if not tok.is_whitespace]
     for kw in FORBIDDEN_KEYWORDS:
         if kw in upper_tokens:
             raise SQLValidationError(f"Forbidden SQL keyword detected: {kw}")
 
     lower_sql = cleaned.lower()
-    for bad_table in FORBIDDEN_TABLES:
-        if re.search(rf"\b{re.escape(bad_table)}\b", lower_sql):
-            raise SQLValidationError(f"Access to restricted table '{bad_table}' is forbidden.")
+    for fn in FORBIDDEN_FUNCTIONS:
+        if re.search(rf"\b{re.escape(fn)}\s*\(", lower_sql):
+            raise SQLValidationError(f"Forbidden SQL function detected: {fn}")
 
-    # Verify tenant isolation binding `:org_id` is explicitly present
+    # Strict whitelist enforcement for referenced tables (excluding local CTE aliases)
+    cte_names = _extract_cte_names(cleaned)
+    referenced_tables = _extract_referenced_tables(cleaned)
+    if not referenced_tables:
+        raise SQLValidationError("Query must reference at least one allowed business table.")
+    for tbl in referenced_tables:
+        if tbl in cte_names:
+            continue
+        if tbl not in ALLOWED_ANALYST_TABLES:
+            raise SQLValidationError(f"Access to table '{tbl}' is not permitted in AI Analyst.")
+
     if ":org_id" not in cleaned:
         raise SQLValidationError(
             "Query must enforce organization-level isolation using ':org_id' parameter."
         )
 
-    # Enforce row limit if not already bounded <= max_rows
     if not re.search(r"\bLIMIT\s+\d+\b", cleaned, flags=re.IGNORECASE):
         cleaned = f"{cleaned} LIMIT {int(max_rows)}"
 

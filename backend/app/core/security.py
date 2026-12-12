@@ -46,6 +46,7 @@ def create_access_token(
     user_id: str,
     organization_id: str,
     role: str,
+    token_version: int = 1,
     expires_delta: timedelta | None = None,
 ) -> str:
     expire = datetime.now(timezone.utc) + (
@@ -55,6 +56,7 @@ def create_access_token(
         "sub": user_id,
         "org_id": organization_id,
         "role": role,
+        "tv": token_version,
         "exp": expire,
         "type": "access",
     }
@@ -105,6 +107,11 @@ def get_current_context(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive.",
+        )
+    if payload.get("tv") is not None and payload.get("tv") != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been logged out or revoked.",
         )
 
     membership = db.execute(

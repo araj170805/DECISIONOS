@@ -47,6 +47,12 @@ class TeamMemberOut(BaseModel):
     created_at: datetime
 
 
+class UpdateProfileRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
+    current_password: str | None = None
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
 class UpdateOrganizationRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     industry: str | None = None

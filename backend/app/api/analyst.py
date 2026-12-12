@@ -22,7 +22,7 @@ VERIFIED_SQL_TEMPLATES = {
         "question": "What were our top five selling products?",
         "sql": (
             "SELECT p.name AS product_name, p.sku, SUM(si.quantity) AS units_sold, "
-            "ROUND(SUM(si.line_total), 2) AS total_revenue "
+            "ROUND(CAST(SUM(si.line_total) AS NUMERIC), 2) AS total_revenue "
             "FROM sale_items si "
             "JOIN products p ON si.product_id = p.id "
             "WHERE si.organization_id = :org_id AND p.organization_id = :org_id "
@@ -35,8 +35,8 @@ VERIFIED_SQL_TEMPLATES = {
         "question": "Show sales performance by warehouse.",
         "sql": (
             "SELECT w.name AS warehouse_name, COUNT(s.id) AS orders_count, "
-            "ROUND(SUM(s.total_amount), 2) AS total_revenue, "
-            "ROUND(SUM(s.total_amount - s.total_cost), 2) AS gross_profit "
+            "ROUND(CAST(SUM(s.total_amount) AS NUMERIC), 2) AS total_revenue, "
+            "ROUND(CAST(SUM(s.total_amount - s.total_cost) AS NUMERIC), 2) AS gross_profit "
             "FROM sales s "
             "JOIN warehouses w ON s.warehouse_id = w.id "
             "WHERE s.organization_id = :org_id AND w.organization_id = :org_id "
@@ -49,7 +49,7 @@ VERIFIED_SQL_TEMPLATES = {
         "question": "Which product has the highest profit margin?",
         "sql": (
             "SELECT name AS product_name, sku, purchase_price, selling_price, "
-            "ROUND(((selling_price - purchase_price) / NULLIF(selling_price, 0)) * 100, 1) AS margin_pct "
+            "ROUND(CAST(((selling_price - purchase_price) / NULLIF(selling_price, 0)) * 100 AS NUMERIC), 1) AS margin_pct "
             "FROM products "
             "WHERE organization_id = :org_id "
             "ORDER BY margin_pct DESC LIMIT 10"
@@ -60,8 +60,8 @@ VERIFIED_SQL_TEMPLATES = {
         "question": "Show daily revenue trend over recent sales.",
         "sql": (
             "SELECT SUBSTR(CAST(sale_date AS TEXT), 1, 10) AS sale_day, "
-            "ROUND(SUM(total_amount), 2) AS revenue, "
-            "ROUND(SUM(total_cost), 2) AS cost "
+            "ROUND(CAST(SUM(total_amount) AS NUMERIC), 2) AS revenue, "
+            "ROUND(CAST(SUM(total_cost) AS NUMERIC), 2) AS cost "
             "FROM sales "
             "WHERE organization_id = :org_id "
             "GROUP BY sale_day "

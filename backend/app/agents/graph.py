@@ -174,7 +174,7 @@ def build_decisionos_graph(db: Session):
                             "1. ONLY output a SELECT (or WITH ... SELECT) query.\n"
                             "2. NEVER use INSERT, UPDATE, DELETE, DROP, ALTER, or comments.\n"
                             "3. EVERY queried table MUST filter by `organization_id = :org_id` (use the literal named parameter `:org_id`).\n"
-                            "4. Support SQLite and PostgreSQL compatible standard SQL (avoid vendor-specific functions if standard SQL works; for dates, prefer `sale_date` comparisons or `SUBSTR(CAST(sale_date AS TEXT), 1, 10)`).\n"
+                            "4. Support PostgreSQL and SQLite compatible SQL: cast floating-point expressions to NUMERIC before ROUND, e.g. `ROUND(CAST(SUM(total_amount) AS NUMERIC), 2)`, and for dates use `SUBSTR(CAST(sale_date AS TEXT), 1, 10)`.\n"
                             "5. Include LIMIT <= 500.\n\n"
                             f"SCHEMA:\n{schema_doc}\n"
                             f"MEMORY CONTEXT:\n{mem_context}"

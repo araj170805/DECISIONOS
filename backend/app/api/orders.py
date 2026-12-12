@@ -248,6 +248,17 @@ def submit_purchase_order(
     if po.status != "Draft":
         raise HTTPException(status_code=400, detail=f"Only Draft orders can be submitted (current: {po.status}).")
 
+    existing_pending = db.scalar(
+        select(ApprovalRequest).where(
+            ApprovalRequest.organization_id == ctx.organization_id,
+            ApprovalRequest.entity_type == "PURCHASE_ORDER",
+            ApprovalRequest.entity_id == po.id,
+            ApprovalRequest.status == "PENDING",
+        )
+    )
+    if existing_pending:
+        raise HTTPException(status_code=409, detail="An approval request is already pending for this purchase order.")
+
     po.status = "Pending Approval"
     ap_req = ApprovalRequest(
         organization_id=ctx.organization_id,

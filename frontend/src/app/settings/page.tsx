@@ -8,10 +8,16 @@ import { AppShell } from "@/components/AppShell";
 import { Button, Card, Skeleton } from "@/components/ui/Primitives";
 import { useToast } from "@/components/ui/ToastProvider";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
 export default function SettingsPage() {
+  const { user, refreshUser } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+
+  const [fullName, setFullName] = useState(user?.full_name || "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
 
   const { data: org, isLoading } = useQuery<{
     id: string;
@@ -38,6 +44,30 @@ export default function SettingsPage() {
       setTaxRate(String(org.tax_rate));
     }
   }, [org]);
+
+  useEffect(() => {
+    if (user?.full_name) setFullName(user.full_name);
+  }, [user]);
+
+  const profileMutation = useMutation({
+    mutationFn: () =>
+      apiFetch("/api/auth/me", {
+        method: "PATCH",
+        body: JSON.stringify({
+          full_name: fullName,
+          ...(newPassword ? { current_password: currentPassword, new_password: newPassword } : {}),
+        }),
+      }),
+    onSuccess: async () => {
+      setCurrentPassword("");
+      setNewPassword("");
+      await refreshUser();
+      toast({ title: "Profile updated", type: "success" });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Profile update failed", description: err.message, type: "error" });
+    },
+  });
 
   const updateMutation = useMutation({
     mutationFn: () =>
@@ -134,6 +164,43 @@ export default function SettingsPage() {
               Save Organization Settings
             </Button>
           </div>
+        </Card>
+
+        <Card className="p-6 space-y-4">
+          <h2 className="text-sm font-semibold text-[#172033]">My Profile & Password</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label className="font-semibold block mb-1">Full Name</label>
+              <input
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Current Password</label>
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Required only to change password"
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">New Password</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Min 8 characters"
+                className="w-full rounded-xl border border-[#E2E8F0] px-3 py-2"
+              />
+            </div>
+          </div>
+          <Button variant="secondary" onClick={() => profileMutation.mutate()} loading={profileMutation.isPending}>
+            Update Profile
+          </Button>
         </Card>
       </div>
     </AppShell>

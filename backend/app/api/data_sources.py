@@ -45,12 +45,33 @@ def get_data_sources_status(
     }
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+async def _read_validated_upload(file: UploadFile) -> bytes:
+    filename = (file.filename or "").lower()
+    if not filename.endswith((".csv", ".xlsx", ".xls")):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Only .csv, .xlsx, and .xls files are permitted.",
+        )
+    content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File exceeds maximum allowed upload size of 10 MB.",
+        )
+    return content
+
+
 @router.post("/preview")
 async def preview_file(
     ctx: Annotated[CurrentContext, Depends(require_roles(ROLE_INVENTORY_MANAGER))],
     file: UploadFile = File(...),
 ):
-    content = await file.read()
+    content = await _read_validated_upload(file)
     try:
         return preview_upload(file.filename or "upload.csv", content)
     except ValueError as exc:
@@ -66,7 +87,7 @@ async def import_products(
     column_mapping: str = Form(default="{}"),
     db: Session = Depends(get_db),
 ):
-    content = await file.read()
+    content = await _read_validated_upload(file)
     try:
         mapping = json.loads(column_mapping) if column_mapping else {}
         df = parse_tabular_file(file.filename or "upload.csv", content)

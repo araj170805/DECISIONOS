@@ -405,6 +405,8 @@ def adjust_stock(
     ctx: Annotated[CurrentContext, Depends(require_roles(ROLE_INVENTORY_MANAGER))],
     db: Session = Depends(get_db),
 ):
+    if payload.quantity_change == 0:
+        raise HTTPException(status_code=400, detail="Quantity change must be non-zero.")
     prod = db.scalar(
         select(Product).where(Product.id == payload.product_id, Product.organization_id == ctx.organization_id)
     )
@@ -421,16 +423,23 @@ def adjust_stock(
             Inventory.warehouse_id == wh_id,
         )
     )
+    current_qty = inv.quantity_on_hand if inv else 0
+    new_qty = current_qty + payload.quantity_change
+    if new_qty < 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient stock for adjustment (current: {current_qty}, requested delta: {payload.quantity_change}).",
+        )
     if not inv:
         inv = Inventory(
             organization_id=ctx.organization_id,
             product_id=prod.id,
             warehouse_id=wh_id,
-            quantity_on_hand=max(0, payload.quantity_change),
+            quantity_on_hand=new_qty,
         )
         db.add(inv)
     else:
-        inv.quantity_on_hand = max(0, inv.quantity_on_hand + payload.quantity_change)
+        inv.quantity_on_hand = new_qty
 
     db.add(
         InventoryMovement(
