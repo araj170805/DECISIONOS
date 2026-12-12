@@ -724,6 +724,15 @@ Vercel settings:
   slash). `NEXT_PUBLIC_APP_URL` may be set to the public Vercel URL for
   the Playwright configuration.
 
+Docker is optional for the selected Render + Vercel deployment. If
+building the frontend image, pass the public backend origin at build time:
+`docker build -f frontend/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://your-render-service.onrender.com frontend`.
+The image uses the standard Next.js server and honors `PORT`. The
+frontend build stage creates an empty `public` directory only when the
+repository has no public assets. Local Docker Compose runs migrations
+through its one-shot `migrate` service against its local PostgreSQL
+container; the backend image itself never migrates on startup.
+
 Database migrations are deliberately not run by the Render start command.
 Review the migration plan, test it on a Neon development branch, back up
 production, and obtain explicit approval before running

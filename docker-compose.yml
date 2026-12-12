@@ -11,7 +11,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U decisionos"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-decisionos}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -26,6 +26,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: decisionos-migrate
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-decisionos}:${POSTGRES_PASSWORD:-decisionos}@postgres:5432/${POSTGRES_DB:-decisionos}
+      PGVECTOR_ENABLED: "true"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   backend:
     build:
@@ -46,6 +61,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   frontend:
     build:
@@ -53,11 +70,9 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000
-        NEXT_PUBLIC_APP_URL: http://localhost:3000
     container_name: decisionos-frontend
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
-      NEXT_PUBLIC_APP_URL: http://localhost:3000
     ports:
       - "3000:3000"
     depends_on:

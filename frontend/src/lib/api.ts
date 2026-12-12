@@ -1,6 +1,7 @@
-const API_BASE =
+const API_BASE = (
     process.env.NEXT_PUBLIC_API_URL ||
-    (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "");
+    (process.env.NODE_ENV === "development" ? "http://localhost:8000" : "")
+).replace(/\/+$/, "");
 
 export class ApiError extends Error {
   status: number;
@@ -33,17 +34,31 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers || {});
-  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
+  const hasBody = options.body !== undefined && options.body !== null;
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
+  if (hasBody && !headers.has("Content-Type") && !isFormData) {
     headers.set("Content-Type", "application/json");
   }
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new ApiError(
+        "Unable to reach the DecisionOS API. Check the API URL and backend CORS configuration.",
+        0
+      );
+    }
+    throw error;
+  }
 
   if (res.status === 204) {
     return undefined as T;
@@ -58,12 +73,31 @@ export async function apiFetch<T>(
 
   if (!res.ok) {
     const detail = (data as { detail?: unknown })?.detail;
-    const message =
-      typeof detail === "string"
-        ? detail
-        : typeof detail === "object" && detail !== null && "message" in detail
-        ? String((detail as { message: unknown }).message)
-        : `Request failed with status ${res.status}`;
+    let message = `Request failed with status ${res.status}`;
+    if (typeof detail === "string") {
+      message = detail;
+    } else if (Array.isArray(detail)) {
+      const validationMessages = detail.flatMap((item) => {
+        if (typeof item !== "object" || item === null || !("msg" in item)) {
+          return [];
+        }
+        const validation = item as { loc?: unknown; msg: unknown };
+        if (typeof validation.msg !== "string") return [];
+        const location = Array.isArray(validation.loc)
+          ? validation.loc.filter((part) => part !== "body").join(".")
+          : "";
+        return [location ? `${location}: ${validation.msg}` : validation.msg];
+      });
+      if (validationMessages.length > 0) {
+        message = validationMessages.join("; ");
+      }
+    } else if (
+      typeof detail === "object" &&
+      detail !== null &&
+      "message" in detail
+    ) {
+      message = String((detail as { message: unknown }).message);
+    }
     throw new ApiError(message, res.status, detail);
   }
 

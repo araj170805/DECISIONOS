@@ -3,6 +3,7 @@ import logging
 from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 logger = logging.getLogger("decisionos.config")
 
@@ -90,6 +91,11 @@ class Settings(BaseSettings):
             v = "postgresql+psycopg://" + v[len("postgresql://") :]
         return v
 
+    @field_validator("FRONTEND_URL", mode="after")
+    @classmethod
+    def normalize_frontend_origin(cls, v: str) -> str:
+        return v.rstrip("/")
+
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
         if self.ENVIRONMENT in ("production", "staging"):
@@ -99,6 +105,9 @@ class Settings(BaseSettings):
                 )
             if not self.is_postgres:
                 raise ValueError("DATABASE_URL must use PostgreSQL in staging/production.")
+            sslmode = make_url(self.DATABASE_URL).query.get("sslmode")
+            if str(sslmode).lower() not in {"require", "verify-ca", "verify-full"}:
+                raise ValueError("DATABASE_URL must require TLS in staging/production.")
             if not self.FRONTEND_URL.startswith("https://"):
                 raise ValueError("FRONTEND_URL must use HTTPS in staging/production.")
         if not self.DATABASE_URL.strip():

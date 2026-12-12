@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api import analyst, auth, dashboard, data_sources, forecast, inventory, logistics, memory, orders
 from app.core.config import get_settings
-from app.core.database import SessionLocal, engine, get_db
+from app.core.database import SessionLocal, get_db
 from app.core.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.services.seed_service import ensure_default_roles
 
