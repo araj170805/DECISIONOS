@@ -45,6 +45,8 @@ jobs:
         run: npm ci
       - name: TypeScript typecheck
         run: npm run typecheck
+      - name: ESLint
+        run: npm run lint
       - name: Production build
         env:
           NEXT_PUBLIC_API_URL: http://localhost:8000

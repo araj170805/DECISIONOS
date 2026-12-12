@@ -92,12 +92,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        if self.ENVIRONMENT in ("production", "staging") and any(
-            p in self.SECRET_KEY for p in PLACEHOLDER_SECRETS
-        ):
-            raise ValueError(
-                "SECRET_KEY must be replaced with a secure random value in staging/production."
-            )
+        if self.ENVIRONMENT in ("production", "staging"):
+            if any(p in self.SECRET_KEY for p in PLACEHOLDER_SECRETS) or len(self.SECRET_KEY) < 32:
+                raise ValueError(
+                    "SECRET_KEY must be a non-placeholder value of at least 32 characters in staging/production."
+                )
+            if not self.is_postgres:
+                raise ValueError("DATABASE_URL must use PostgreSQL in staging/production.")
+            if not self.FRONTEND_URL.startswith("https://"):
+                raise ValueError("FRONTEND_URL must use HTTPS in staging/production.")
         if not self.DATABASE_URL.strip():
             raise ValueError("DATABASE_URL is mandatory and cannot be empty.")
         if not self.FRONTEND_URL.strip():

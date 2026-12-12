@@ -703,13 +703,34 @@ Before a release, run the repository's linting, type checks, unit tests,
 integration tests, and end-to-end tests. Do not describe a feature as
 tested unless the corresponding test has actually passed.
 18. Deployment
-The intended deployment options include:
-- Frontend: Vercel or another compatible hosting platform.
-- Backend: Render or another Python/FastAPI-compatible hosting
-  platform.
-- Database: Neon-managed PostgreSQL.
-- Optional services: Redis and an external mapping/routing
-  provider.
+The deployment configuration targets native Python on Render and Next.js
+on Vercel. The Render blueprint is `render.yaml`; configure Vercel with
+`frontend` as its project root.
+
+Render settings:
+- Runtime: Python (selected by `render.yaml`).
+- Root directory: `backend`.
+- Build command: `pip install .`.
+- Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+- Health check: `/health`.
+- Set `DATABASE_URL`, `SECRET_KEY`, and `FRONTEND_URL` in the Render
+  environment. Add `GOOGLE_API_KEY` to enable Gemini-backed workflows.
+- Set `FRONTEND_URL` to the exact HTTPS Vercel origin.
+
+Vercel settings:
+- Project root: `frontend`.
+- Framework: Next.js.
+- Set `NEXT_PUBLIC_API_URL` to the public Render origin (no trailing
+  slash). `NEXT_PUBLIC_APP_URL` may be set to the public Vercel URL for
+  the Playwright configuration.
+
+Database migrations are deliberately not run by the Render start command.
+Review the migration plan, test it on a Neon development branch, back up
+production, and obtain explicit approval before running
+`alembic upgrade head` against the production database. After approval,
+run it once from the Render Shell in the `backend` directory. Application
+startup checks the database but does not mutate its schema.
+
 Deployment checklist
 - [ ] Configure production environment variables and secrets.
 - [ ] Configure the production database connection.
