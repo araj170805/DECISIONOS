@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api import analyst, auth, dashboard, data_sources, forecast, inventory, logistics, memory, orders
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine, get_db
+from app.core.database import SessionLocal, engine, get_db
 from app.core.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.services.seed_service import ensure_default_roles
 
@@ -16,7 +16,6 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings.log_safe_startup_status()
-    Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         ensure_default_roles(db)
@@ -59,8 +58,8 @@ app.include_router(memory.router)
 def health_check(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
     return {
         "status": "ok",
         "database": "connected",
