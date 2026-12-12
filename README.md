@@ -148,38 +148,103 @@ Data Management
 - Organization-level data isolation.
 - Database-backed reporting.
 5. System Architecture
-DecisionOS follows a modular architecture. The frontend communicates
-with a backend API, which coordinates specialized AI agents and business
-services.
+DecisionOS is deployed as a browser-based Next.js application, a
+FastAPI service, and a PostgreSQL database. The frontend calls the API
+over HTTPS; server-side API keys and database credentials are never
+needed by the browser.
 ```mermaid
-flowchart TD
-    U["Business User"] --> FE["Next.js Frontend"]
-    FE --> API["FastAPI Backend"]
-    API --> AUTH["Authentication & RBAC"]
-    API --> ORCH["AI Agent Orchestrator"]
+flowchart LR
+    subgraph Browser["Browser and Vercel"]
+        User["Business user"]
+        UI["Next.js App Router"]
+        Auth["AuthProvider"]
+        Token[("JWT in localStorage")]
+        Client["apiFetch"]
+        User --> UI
+        UI --> Auth
+        Auth <--> Token
+        UI --> Client
+        Token --> Client
+    end
 
-    ORCH --> ANALYST["AI Analyst Agent"]
-    ORCH --> INVENTORY["Inventory Agent"]
-    ORCH --> LOGISTICS["Logistics Agent"]
-    ORCH --> MEMORY["Decision Memory Agent"]
+    subgraph Render["Render FastAPI service"]
+        Middleware["CORS, security headers, rate limiting"]
+        App["FastAPI / Uvicorn"]
+        Identity["JWT validation, role and organization membership"]
+        Routers["Auth, dashboard, analyst, inventory, data, forecast,<br/>logistics, orders, memory APIs"]
+        Services["SQLAlchemy sessions and domain services"]
+        Graph["LangGraph workflow"]
+        SafeSQL["Read-only SQL validation and execution"]
+        Client -->|"HTTPS JSON + Bearer token"| Middleware
+        Middleware --> App --> Routers
+        Routers --> Identity
+        Routers --> Services
+        Routers --> Graph
+        Graph -->|"Analyst node"| SafeSQL
+    end
 
-    ANALYST --> DATA["Business Data Services"]
-    INVENTORY --> DATA
-    LOGISTICS --> DATA
-    MEMORY --> DATA
+    subgraph Neon["Neon PostgreSQL"]
+        BusinessData[("Users, organizations,<br/>inventory and operations")]
+        AgentData[("Agent runs, conversations,<br/>preferences and memories")]
+    end
+    Identity --> BusinessData
+    Services --> BusinessData
+    SafeSQL --> BusinessData
+    Graph --> AgentData
+    Services --> AgentData
 
-    DATA --> DB[("PostgreSQL Database")]
-    MEMORY --> VECTOR[("pgvector Memory Store")]
+    subgraph Providers["Optional external providers"]
+        LLM["Gemini or OpenAI"]
+        Maps["OSRM or Google Maps"]
+    end
+    Graph -->|"Server-side provider key"| LLM
+    Services --> Maps
+```
+The LangGraph workflow currently executes Analyst and Inventory nodes.
+Logistics optimization and purchase-order approval are separate
+authenticated API workflows. Decision memories and their feature-hashed
+embeddings are persisted in organization-scoped PostgreSQL records;
+the current retrieval implementation scores them in application code
+rather than querying a separate vector database.
 
-    ORCH --> APPROVAL["Approval & Action Engine"]
-    APPROVAL --> PO["Purchase Order Service"]
-    APPROVAL --> ROUTE["Logistics Execution Service"]
+Registration and sign-in return a bearer token. The frontend stores it
+in browser `localStorage` and sends it in the `Authorization` header on
+subsequent protected API requests. The backend verifies the token,
+active user, organization membership, and role before returning
+organization-scoped data.
 
-    PO --> DB
-    ROUTE --> DB
+Deployment request path:
+```mermaid
+sequenceDiagram
+    actor User
+    participant Web as Next.js on Vercel
+    participant API as FastAPI on Render
+    participant Auth as JWT and RBAC dependencies
+    participant DB as Neon PostgreSQL
+    participant Agent as Agent or domain service
+    participant LLM as Gemini or OpenAI
 
-    API --> RESPONSE["Insights, Charts & Recommendations"]
-    RESPONSE --> FE
+    User->>Web: Register or sign in
+    Web->>API: POST /api/auth/register or /api/auth/login
+    API->>DB: Create workspace/user or verify password
+    DB-->>API: Persisted account and organization
+    API-->>Web: JWT and user profile
+    Web->>Web: Store JWT in localStorage
+    User->>Web: Request dashboard or business action
+    Web->>API: HTTPS request with Bearer JWT
+    API->>Auth: Validate user, organization, and role
+    Auth->>DB: Load active user and membership
+    DB-->>Auth: Identity and role context
+    API->>Agent: Run authorized feature workflow
+    opt LLM-backed analysis
+        Agent->>LLM: Send prompt using server-side API key
+        LLM-->>Agent: Analysis result
+    end
+    Agent->>DB: Read/write organization-scoped records
+    DB-->>Agent: Business data and persisted state
+    Agent-->>API: Result, evidence, and workflow status
+    API-->>Web: JSON response
+    Web-->>User: Render result or approval request
 ```
 Architecture principles
 - Modular and maintainable services.
@@ -193,6 +258,11 @@ Architecture principles
 6. Multi-Agent Architecture
 DecisionOS uses specialized agents rather than relying on one
 general-purpose agent for every task.
+The implemented LangGraph is in `backend/app/agents/graph.py`. It
+classifies requests, retrieves organization-scoped memory and
+preferences, and routes graph execution to the Analyst or Inventory
+node. Logistics optimization and purchase-order approval are handled by
+their dedicated API routers rather than graph nodes.
 6.1 AI Business Analyst
 Responsibility: Understand and analyse business data.
 
@@ -259,7 +329,7 @@ Purchase order draft
 Manager approval
 Recommendations must be based on available business data and clearly
 communicate uncertainty where historical data is insufficient.
-6.3 Logistics Optimization Agent
+6.3 Logistics Optimization Workflow
 Responsibility: Improve delivery and warehouse operations.
 
 Core capabilities:
@@ -271,7 +341,7 @@ Core capabilities:
 - Generate optimized route plans.
 Route optimization can use Google OR-Tools with a suitable routing or
 mapping provider.
-6.4 Decision Memory Agent
+6.4 Decision Memory Service
 Responsibility: Preserve relevant historical context and feedback.
 
 Core capabilities:
@@ -284,29 +354,19 @@ Core capabilities:
 6.5 Agent coordination
 ```mermaid
 flowchart TD
-    USER["User Request"] --> ROUTER["Intent Router"]
+    REQUEST["Authenticated analyst query"] --> ORCH["LangGraph orchestrator"]
+    ORCH --> MEMORY["Retrieve organization-scoped memories and preferences"]
+    MEMORY --> ROUTE{"Selected graph node"}
+    ROUTE -->|analyst| ANALYST["Analyst node"]
+    ROUTE -->|inventory| INVENTORY["Inventory node"]
+    ANALYST --> RESULT["Build response and execution trace"]
+    INVENTORY --> RESULT
+    RESULT --> STORE["Persist run, logs, and applicable memory"]
+    STORE --> RESPONSE["Return result to frontend"]
 
-    ROUTER --> A["Analyst Agent"]
-    ROUTER --> I["Inventory Agent"]
-    ROUTER --> L["Logistics Agent"]
-
-    A --> M["Decision Memory"]
-    I --> M
-    L --> M
-
-    M --> CONTEXT["Relevant Historical Context"]
-    CONTEXT --> REASON["Recommendation & Reasoning"]
-
-    REASON --> APPROVAL{"Approval Required?"}
-    APPROVAL -->|Yes| HUMAN["Human Review"]
-    APPROVAL -->|No| SAFE["Authorized Read-Only Response"]
-
-    HUMAN --> ACTION["Approved Action"]
-    SAFE --> RESULT["Return Result"]
-    ACTION --> RESULT
-
-    RESULT --> FEEDBACK["Collect Feedback"]
-    FEEDBACK --> M
+    LOGISTICS["Logistics API workflow"] --> ROUTE_RESULT["Return route plan"]
+    APPROVAL["Purchase-order API"] --> HUMAN["Authorized human approver"]
+    HUMAN --> APPROVAL_RESULT["Record approval decision"]
 ```
 7. Decision Memory System
 One of the central differentiators of DecisionOS is its feedback-driven
@@ -364,7 +424,7 @@ API Backend          Python, FastAPI              Backend services
 Validation           Pydantic                     Request and response validation
 ORM                  SQLAlchemy                   Database operations
 Database             PostgreSQL                   Business data storage
-Vector Search        pgvector                     Semantic memory retrieval
+Memory Retrieval     NumPy + feature hashing      Organization-scoped similarity ranking
 AI Orchestration     LangGraph                    Agent workflow orchestration
 AI Framework         LangChain                    LLM integration and tools
 LLM Provider         Gemini / OpenAI              Reasoning and generation
@@ -373,85 +433,68 @@ Forecasting          Scikit-learn, Statsmodels    Demand forecasting
 Route Optimization   Google OR-Tools              Route optimization
 Mapping              OSRM / Google Maps           Route and location services
 Cache (optional)     Redis                        Caching and temporary state
-Testing              Pytest, Playwright, Vitest   Automated testing
+Testing              Pytest, Playwright           Automated testing
 Deployment           Docker, Render, Vercel       Application deployment
 Database Hosting     Neon                         Managed PostgreSQL
 
-The stack above describes the intended architecture. Actual providers
-and packages must match the implementation and dependencies in the
-repository.
+The memory service currently stores feature-hashed embeddings in the
+relational `agent_memories` table and calculates cosine similarity in
+application code. The repository includes pgvector support, but this
+memory retrieval path does not currently query a separate pgvector
+index.
 9. Project Structure
-The following is the intended modular structure. Treat it as an
-architectural reference and adapt it to the actual repository. Do not
-create duplicate folders or move working files just to match this
-example.
+The following is the current high-level repository layout. Feature
+routes, schemas, models, and services are separated by responsibility.
+```text
 DecisionOS/
-├── frontend/
-│   ├── public/
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── dashboard/
-│   │   │   ├── analyst/
-│   │   │   ├── inventory/
-│   │   │   ├── logistics/
-│   │   │   ├── purchase-orders/
-│   │   │   ├── memory/
-│   │   │   ├── agents/
-│   │   │   ├── settings/
-│   │   │   └── login/
-│   │   ├── components/
-│   │   │   ├── ui/
-│   │   │   ├── dashboard/
-│   │   │   ├── charts/
-│   │   │   ├── inventory/
-│   │   │   └── shared/
-│   │   ├── hooks/
-│   │   ├── services/
-│   │   ├── lib/
-│   │   ├── types/
-│   │   └── styles/
-│   ├── tests/
-│   ├── package.json
-│   └── .env.example
-│
 ├── backend/
+│   ├── alembic/
+│   │   └── versions/
 │   ├── app/
 │   │   ├── main.py
-│   │   ├── config.py
 │   │   ├── api/
-│   │   │   ├── routes/
-│   │   │   │   ├── auth.py
-│   │   │   │   ├── dashboard.py
-│   │   │   │   ├── analyst.py
-│   │   │   │   ├── inventory.py
-│   │   │   │   ├── logistics.py
-│   │   │   │   ├── purchase_orders.py
-│   │   │   │   ├── memory.py
-│   │   │   │   └── agents.py
-│   │   │   └── dependencies.py
+│   │   │   ├── analyst.py, auth.py, dashboard.py
+│   │   │   ├── data_sources.py, forecast.py, inventory.py
+│   │   │   └── logistics.py, memory.py, orders.py
 │   │   ├── agents/
-│   │   │   ├── orchestrator.py
-│   │   │   ├── analyst_agent.py
-│   │   │   ├── inventory_agent.py
-│   │   │   ├── logistics_agent.py
-│   │   │   └── memory_agent.py
+│   │   │   ├── graph.py
+│   │   │   └── llm_provider.py
+│   │   ├── core/
+│   │   │   ├── config.py, database.py
+│   │   │   ├── middleware.py, security.py
+│   │   ├── models/
+│   │   │   ├── core.py, business.py
+│   │   │   └── operations.py, agents.py
+│   │   ├── schemas/
+│   │   │   ├── agents.py, auth.py
+│   │   │   └── business.py, operations.py
 │   │   └── services/
-│   │       ├── analytics_service.py
-│   │       ├── inventory_service.py
-│   │       ├── forecasting_service.py
-│   │       ├── logistics_service.py
-│   │       ├── approval_service.py
-│   │       └── memory_service.py
+│   │       ├── analytics_service.py, forecasting_service.py
+│   │       ├── import_service.py, logistics_service.py
+│   │       ├── memory_service.py, seed_service.py
+│   │       └── sql_security.py
 │   ├── tests/
-│   ├── requirements.txt
-│   └── .env.example
-│
-├── docs/
+│   ├── alembic.ini
+│   └── pyproject.toml
+├── frontend/
+│   ├── src/
+│   │   ├── app/
+│   │   ├── components/
+│   │   └── lib/
+│   │       ├── api.ts
+│   │       └── auth.tsx
+│   ├── next.config.ts
+│   ├── package.json
+│   └── package-lock.json
+├── render.yaml
 ├── docker-compose.yml
 └── README.md
+```
 10. Data and Database Architecture
-The intended persistence layer uses PostgreSQL for structured business
-data and pgvector for semantic retrieval of decision memories.
+The implemented persistence layer uses PostgreSQL for business records,
+agent execution data, preferences, and decision memories. Decision
+memory embeddings are stored as JSON and ranked in application code;
+they are organization-scoped alongside the other records.
 Logical data domains
   Domain                              Example information
   Organizations                       Organization and tenant-level
@@ -478,57 +521,52 @@ history
   Logistics                           Delivery locations and route plans
 Decision memory                     Preferences, recommendations,
 decisions, and feedback
-These are logical domains, not a claim that the repository already
-contains tables with these exact names. The actual schema should be
-documented from the implemented database migrations/models.
+These are logical domains. The SQLAlchemy model classes are grouped in
+`backend/app/models/core.py`, `business.py`, `operations.py`, and
+`agents.py`; the Alembic revisions in `backend/alembic/versions/` define
+the database schema.
 Data isolation
 Business records must be scoped to the appropriate organization.
 Authorization and tenant scoping should be enforced by backend services,
 not trusted to frontend filtering alone.
-Vector memory
-pgvector is intended to support semantic retrieval of relevant
-historical context. Structured decision records should remain available
-in the relational data layer.
+Memory retrieval
+The current memory service computes deterministic token/trigram
+feature-hashed embeddings and cosine similarity in Python. It filters
+memory records by organization before ranking results. The configured
+pgvector extension is not the active query path for this service.
 11. Application Workflow
 A typical DecisionOS interaction follows this flow:
 1. A user signs in and accesses the business workspace.
 2. The frontend sends a request to the FastAPI backend.
 3. Authentication, authorization, and organization context are
    validated.
-4. The orchestrator identifies the relevant agent or workflow.
-5. The agent retrieves the required business data.
-6. Relevant decision memory is retrieved where appropriate.
-7. The agent produces an analysis, prediction, or recommendation.
+4. The feature router calls its domain service; Analyst queries enter
+   the LangGraph workflow.
+5. The graph retrieves relevant organization-scoped memory and routes
+   to its Analyst or Inventory node.
+6. The service or graph reads the required business data.
+7. The workflow produces an analysis, forecast, route, or recommendation.
 8. The backend returns the result, evidence, and any visualization
    data.
 9. If an operation requires approval, it is presented for authorized
    human review.
 10. The decision and user feedback can be stored for future context.
 12. Installation and Setup
-Repository-specific note: The supplied project specification
-describes the intended architecture, but does not define verified
-package scripts, dependency versions, migration commands, or exact
-environment-variable names. The commands below are a conventional
-starting point. Confirm them against the actual package.json, Python
-dependency file, and backend configuration before using them.
-
 Prerequisites
 - Git
-- Node.js and npm
-- Python 3.10 or a version supported by the backend dependencies
-- PostgreSQL database with pgvector available if vector memory is
-  enabled
-- API credentials for the selected LLM provider
-- Optional: Redis, mapping provider credentials, and Docker
+- Node.js 20.9 or newer and npm
+- Python 3.11 or newer
+- PostgreSQL for development or a Neon development database
+- An LLM API key for LLM-backed Analyst workflows
+- Optional: mapping provider credentials and Docker
 Clone the repository
 git clone <YOUR_REPOSITORY_URL>
 cd DecisionOS
 Frontend setup
 cd frontend
-npm install
-Create the frontend environment file using the variables required by the
-actual frontend configuration. See Environment
-Configuration.
+npm ci
+Create `frontend/.env.local` and set `NEXT_PUBLIC_API_URL` to the local
+backend origin, for example `http://localhost:8000`.
 Backend setup
 Open a second terminal:
 cd backend
@@ -541,40 +579,47 @@ python -m venv .venv
 python3 -m venv .venv
 source .venv/bin/activate
 
-pip install -r requirements.txt
-Create the backend environment file using the variables required by the
-actual backend configuration.
+pip install ".[dev]"
+Create `backend/.env` with the backend variables described in
+Environment Configuration. Keep real credentials out of Git.
 Database setup
 1. Create a PostgreSQL database.
-2. Enable the pgvector extension if semantic memory is enabled.
-3. Configure the database connection in the backend environment.
-4. Run the migration command defined by the repository's migration
-   setup.
-5. Use only approved development seed data, if the project provides it.
+2. Configure its connection in the backend environment.
+3. From `backend`, run `alembic upgrade head` against the development
+   database.
+4. Use only approved development seed data, if the project provides it.
 Do not run destructive database reset or seed commands against a
 production database.
 13. Environment Configuration
 Keep secrets in local environment files or your deployment platform's
 secret manager. Never commit real credentials.
 
-The following are configuration categories to verify in the codebase,
-not guaranteed variable names:
-  Configuration                       Purpose
-  Database connection                 PostgreSQL connection string
+Backend variables (`backend/.env`, Render environment):
+  Variable              Requiredness             Purpose
+  DATABASE_URL          Required                 PostgreSQL connection URL;
+                                                 production requires TLS
+  SECRET_KEY            Required                 Unique JWT signing secret
+  FRONTEND_URL          Required                 Exact HTTPS browser origin
+                                                 allowed by CORS
+  ENVIRONMENT           Required in production   Set to `production`
+  AI_PROVIDER           Optional                 `gemini` or `openai`
+  GOOGLE_API_KEY        Optional                 Enables Gemini workflows
+  OPENAI_API_KEY        Optional                 Enables OpenAI workflows
+  PGVECTOR_ENABLED      Optional                 Extension readiness setting
+  GOOGLE_MAPS_API_KEY   Optional                 Google Maps integration
+  REDIS_URL             Optional                 Redis connection
+  LANGSMITH_API_KEY     Optional                 LangSmith tracing
 
-  LLM provider                        Provider selection and API
-credential
+Frontend variables (`frontend/.env.local`, Vercel environment):
+  Variable                  Requiredness      Exposure       Purpose
+  NEXT_PUBLIC_API_URL       Required          Public         Backend origin;
+                                                            no trailing slash
+  NEXT_PUBLIC_APP_URL       Optional          Public         Playwright app
+                                                            origin when used
 
-  Authentication                      Secret/key and token configuration
-used by the auth implementation
-
-  Frontend API URL                    Public backend API base URL
-
-  Mapping provider                    Mapping or routing API
-configuration, if used
-
-  Redis                               Cache connection, if enabled
-CORS                                Allowed frontend origins
+`NEXT_PUBLIC_` values are embedded in the browser bundle. Never put
+database URLs, JWT signing keys, or provider API keys in frontend
+variables.
 Environment-file checklist
 - [ ] Identify the exact variables read by frontend configuration.
 - [ ] Identify the exact variables read by backend configuration.
@@ -586,20 +631,16 @@ Environment-file checklist
 Do not copy placeholder values into production and do not expose
 server-only credentials through frontend-prefixed variables.
 14. Running the Application
-The following commands are common defaults. Use the scripts and entry
-points actually defined in the repository.
-Start the backend
-From the backend directory, with the virtual environment activated:
-uvicorn app.main:app --reload
-Start the frontend
-From the frontend directory:
-npm run dev
-Open the local frontend URL printed by the Next.js development server.
-API schema
-FastAPI commonly exposes interactive API documentation at /docs and an
-OpenAPI schema at /openapi.json when these routes are enabled. Confirm
-the configured backend URL and documentation settings in the
-application.
+Start the backend from `backend`, with its virtual environment
+activated:
+`python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000`
+
+Start the frontend from `frontend`:
+`npm run dev`
+
+Open `http://localhost:3000`. FastAPI provides interactive API docs at
+`http://localhost:8000/docs` and the OpenAPI schema at
+`http://localhost:8000/openapi.json`.
 15. API Documentation
 The intended API is organized around feature domains. Exact paths, HTTP
 methods, payloads, and response schemas must be taken from the
@@ -656,9 +697,9 @@ Reliability
 - Monitor errors, latency, and agent/tool execution.
 - Back up production data and test restoration procedures.
 17. Testing
-The intended testing stack includes Pytest, Playwright, and Vitest. The
-actual test commands depend on the scripts and configuration present in
-the repository.
+The backend uses Pytest. The frontend provides TypeScript, ESLint, and
+Playwright end-to-end checks; this repository does not configure Vitest
+or an `npm test` script.
 Recommended test coverage
   Area                                What to verify
   Authentication and RBAC             Valid/invalid access and role
@@ -694,11 +735,14 @@ error/loading states
 Integrations                        Provider failures, timeouts, and
 retry behavior
 Example commands
-# Backend - if pytest is configured
-pytest
+Backend (from `backend`, with development dependencies installed):
+`python -m pytest`
 
-# Frontend - use the scripts defined in package.json
-npm test
+Frontend (from `frontend`):
+`npm run typecheck`
+`npm run lint`
+`npm run build`
+`npm run test:e2e` (when the Playwright browser setup is available)
 Before a release, run the repository's linting, type checks, unit tests,
 integration tests, and end-to-end tests. Do not describe a feature as
 tested unless the corresponding test has actually passed.
