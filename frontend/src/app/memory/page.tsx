@@ -65,7 +65,7 @@ export default function MemoryPage() {
 
   const [prefKey, setPrefKey] = useState("safety_stock_days");
   const [prefVal, setPrefVal] = useState("10");
-  const [prefDesc, setPrefDesc] = useState("Maintain 10 days of safety stock buffer.");
+  const [prefDesc] = useState("Maintain 10 days of safety stock buffer.");
   const [fbComment, setFbComment] = useState("");
 
   const qs = new URLSearchParams({
