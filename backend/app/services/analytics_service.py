@@ -1,3 +1,4 @@
+from decimal import Decimal
 import numpy as np
 import pandas as pd
 
@@ -19,6 +20,8 @@ def analyze_dataframe_and_build_chart(rows: list[dict], question: str = "") -> d
         }
 
     df = pd.DataFrame(rows)
+    for c in df.columns:
+        df[c] = df[c].apply(lambda v: float(v) if isinstance(v, Decimal) else v)
     columns = list(df.columns)
     numeric_cols = [c for c in columns if pd.api.types.is_numeric_dtype(df[c])]
     non_numeric_cols = [c for c in columns if c not in numeric_cols]

@@ -1,3 +1,4 @@
+from decimal import Decimal
 import re
 import sqlparse
 from sqlalchemy import text
@@ -161,7 +162,9 @@ def execute_safe_analyst_sql(
         row_dict = {}
         for idx, col in enumerate(columns):
             val = raw_row[idx]
-            if hasattr(val, "isoformat"):
+            if isinstance(val, Decimal):
+                val = float(val)
+            elif hasattr(val, "isoformat"):
                 val = val.isoformat()
             elif isinstance(val, (bytes, bytearray)):
                 val = val.decode("utf-8", errors="ignore")

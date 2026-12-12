@@ -37,51 +37,23 @@ def get_active_safety_stock_days(db: Session, organization_id: str) -> int:
     return 5
 
 
-def compute_product_forecast(
-    db: Session,
-    organization_id: str,
+def _compute_forecast_from_data(
     product: Product,
-    safety_stock_days_override: int | None = None,
+    current_stock: int,
+    cat_name: str,
+    wh_name: str,
+    sup: Supplier | None,
+    sales_rows: list[tuple],
+    safety_days: int,
+    now: datetime,
 ) -> dict:
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(days=45)
-
-    inv_records = db.scalars(
-        select(Inventory).where(
-            Inventory.organization_id == organization_id,
-            Inventory.product_id == product.id,
-        )
-    ).all()
-    current_stock = sum(i.quantity_on_hand for i in inv_records)
-
-    cat = db.scalar(select(ProductCategory).where(ProductCategory.id == product.category_id)) if product.category_id else None
-    wh = db.scalar(select(Warehouse).where(Warehouse.id == product.warehouse_id)) if product.warehouse_id else None
-    sup = db.scalar(select(Supplier).where(Supplier.id == product.supplier_id)) if product.supplier_id else None
-
-    sales_rows = db.execute(
-        select(Sale.sale_date, SaleItem.quantity)
-        .join(Sale, SaleItem.sale_id == Sale.id)
-        .where(
-            SaleItem.organization_id == organization_id,
-            SaleItem.product_id == product.id,
-            Sale.sale_date >= cutoff,
-        )
-        .order_by(Sale.sale_date.asc())
-    ).all()
-
-    safety_days = (
-        safety_stock_days_override
-        if safety_stock_days_override is not None
-        else get_active_safety_stock_days(db, organization_id)
-    )
-
     if not sales_rows:
         return {
             "product_id": product.id,
             "sku": product.sku,
             "product_name": product.name,
-            "category_name": cat.name if cat else "Uncategorized",
-            "warehouse_name": wh.name if wh else "Unassigned",
+            "category_name": cat_name,
+            "warehouse_name": wh_name,
             "supplier_id": sup.id if sup else None,
             "supplier_name": sup.name if sup else "Unassigned",
             "unit_cost": product.purchase_price,
@@ -117,7 +89,6 @@ def compute_product_forecast(
     nonzero_days = int(np.count_nonzero(values))
 
     avg_daily = float(np.mean(values))
-    # Trend: last 7 days vs prior 7 days
     if n_days >= 14:
         recent_7 = float(np.mean(values[-7:]))
         prior_7 = float(np.mean(values[-14:-7]))
@@ -125,7 +96,6 @@ def compute_product_forecast(
     else:
         trend_pct = 0.0
 
-    # Select forecasting model based on data availability
     if n_days >= 21 and nonzero_days >= 5 and np.std(values) > 0:
         try:
             fit = SimpleExpSmoothing(values, initialization_method="estimated").fit(optimized=True)
@@ -161,11 +131,10 @@ def compute_product_forecast(
         stockout_date = None
 
     lead_time = product.lead_time_days
-    target_cover_days = lead_time + safety_days + 14  # cover lead time + safety buffer + 14-day review cycle
+    target_cover_days = lead_time + safety_days + 14
     target_units = math.ceil(forecast_daily * target_cover_days)
     recommended_reorder = max(0, target_units - current_stock)
 
-    # Risk classification & explicit explanation
     if current_stock <= 0:
         risk_level = "Critical"
         explanation = (
@@ -201,8 +170,8 @@ def compute_product_forecast(
         "product_id": product.id,
         "sku": product.sku,
         "product_name": product.name,
-        "category_name": cat.name if cat else "Uncategorized",
-        "warehouse_name": wh.name if wh else "Unassigned",
+        "category_name": cat_name,
+        "warehouse_name": wh_name,
         "supplier_id": sup.id if sup else None,
         "supplier_name": sup.name if sup else "Unassigned",
         "unit_cost": product.purchase_price,
@@ -226,16 +195,101 @@ def compute_product_forecast(
     }
 
 
+def compute_product_forecast(
+    db: Session,
+    organization_id: str,
+    product: Product,
+    safety_stock_days_override: int | None = None,
+) -> dict:
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=45)
+    inv_records = db.scalars(
+        select(Inventory).where(
+            Inventory.organization_id == organization_id,
+            Inventory.product_id == product.id,
+        )
+    ).all()
+    current_stock = sum(i.quantity_on_hand for i in inv_records)
+    cat = db.scalar(select(ProductCategory).where(ProductCategory.id == product.category_id)) if product.category_id else None
+    wh = db.scalar(select(Warehouse).where(Warehouse.id == product.warehouse_id)) if product.warehouse_id else None
+    sup = db.scalar(select(Supplier).where(Supplier.id == product.supplier_id)) if product.supplier_id else None
+    sales_rows = db.execute(
+        select(Sale.sale_date, SaleItem.quantity)
+        .join(Sale, SaleItem.sale_id == Sale.id)
+        .where(
+            SaleItem.organization_id == organization_id,
+            SaleItem.product_id == product.id,
+            Sale.sale_date >= cutoff,
+        )
+        .order_by(Sale.sale_date.asc())
+    ).all()
+    safety_days = (
+        safety_stock_days_override
+        if safety_stock_days_override is not None
+        else get_active_safety_stock_days(db, organization_id)
+    )
+    return _compute_forecast_from_data(
+        product=product,
+        current_stock=current_stock,
+        cat_name=cat.name if cat else "Uncategorized",
+        wh_name=wh.name if wh else "Unassigned",
+        sup=sup,
+        sales_rows=sales_rows,
+        safety_days=safety_days,
+        now=now,
+    )
+
+
 def compute_inventory_forecasts(
     db: Session,
     organization_id: str,
     safety_stock_days_override: int | None = None,
 ) -> list[dict]:
-    products = db.scalars(
-        select(Product).where(Product.organization_id == organization_id)
+    """Bulk-preloaded forecasting (O(1) DB queries regardless of SKU count)."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=45)
+
+    products = db.scalars(select(Product).where(Product.organization_id == organization_id)).all()
+    if not products:
+        return []
+
+    safety_days = (
+        safety_stock_days_override
+        if safety_stock_days_override is not None
+        else get_active_safety_stock_days(db, organization_id)
+    )
+    cats = {c.id: c.name for c in db.scalars(select(ProductCategory).where(ProductCategory.organization_id == organization_id)).all()}
+    whs = {w.id: w.name for w in db.scalars(select(Warehouse).where(Warehouse.organization_id == organization_id)).all()}
+    sups = {s.id: s for s in db.scalars(select(Supplier).where(Supplier.organization_id == organization_id)).all()}
+
+    stock_map: dict[str, int] = {}
+    for inv in db.scalars(select(Inventory).where(Inventory.organization_id == organization_id)).all():
+        stock_map[inv.product_id] = stock_map.get(inv.product_id, 0) + inv.quantity_on_hand
+
+    sales_by_prod: dict[str, list[tuple]] = {}
+    all_sales = db.execute(
+        select(SaleItem.product_id, Sale.sale_date, SaleItem.quantity)
+        .join(Sale, SaleItem.sale_id == Sale.id)
+        .where(
+            SaleItem.organization_id == organization_id,
+            Sale.sale_date >= cutoff,
+        )
+        .order_by(Sale.sale_date.asc())
     ).all()
+    for pid, dt, qty in all_sales:
+        sales_by_prod.setdefault(pid, []).append((dt, qty))
+
     results = [
-        compute_product_forecast(db, organization_id, p, safety_stock_days_override=safety_stock_days_override)
+        _compute_forecast_from_data(
+            product=p,
+            current_stock=stock_map.get(p.id, 0),
+            cat_name=cats.get(p.category_id or "", "Uncategorized"),
+            wh_name=whs.get(p.warehouse_id or "", "Unassigned"),
+            sup=sups.get(p.supplier_id or ""),
+            sales_rows=sales_by_prod.get(p.id, []),
+            safety_days=safety_days,
+            now=now,
+        )
         for p in products
     ]
     risk_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}

@@ -108,7 +108,61 @@ def list_products(
         stmt = stmt.where(Product.warehouse_id == warehouse_id)
 
     all_prods = db.scalars(stmt).all()
-    items = [_product_to_out(db, p) for p in all_prods]
+    if not all_prods:
+        return {
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
+            "summary": {
+                "total_products": 0,
+                "total_stock_value": 0.0,
+                "low_stock_count": 0,
+                "out_of_stock_count": 0,
+                "overstocked_count": 0,
+                "healthy_count": 0,
+            },
+        }
+
+    # Bulk preload related lookups (O(1) DB round-trips)
+    inv_all = db.scalars(select(Inventory).where(Inventory.organization_id == ctx.organization_id)).all()
+    stock_by_prod: dict[str, int] = {}
+    max_by_prod: dict[str, int] = {}
+    for i in inv_all:
+        stock_by_prod[i.product_id] = stock_by_prod.get(i.product_id, 0) + i.quantity_on_hand
+        max_by_prod[i.product_id] = max(max_by_prod.get(i.product_id, 300), i.max_stock_level)
+
+    cats = {c.id: c.name for c in db.scalars(select(ProductCategory).where(ProductCategory.organization_id == ctx.organization_id)).all()}
+    sups = {s.id: s.name for s in db.scalars(select(Supplier).where(Supplier.organization_id == ctx.organization_id)).all()}
+    whs = {w.id: w.name for w in db.scalars(select(Warehouse).where(Warehouse.organization_id == ctx.organization_id)).all()}
+
+    items = []
+    for p in all_prods:
+        total_stock = stock_by_prod.get(p.id, 0)
+        max_level = max_by_prod.get(p.id, 300)
+        items.append(
+            ProductOut(
+                id=p.id,
+                name=p.name,
+                sku=p.sku,
+                description=p.description,
+                category_id=p.category_id,
+                category_name=cats.get(p.category_id or "", "Uncategorized"),
+                supplier_id=p.supplier_id,
+                supplier_name=sups.get(p.supplier_id or "", "Unassigned"),
+                warehouse_id=p.warehouse_id,
+                warehouse_name=whs.get(p.warehouse_id or "", "Unassigned"),
+                purchase_price=p.purchase_price,
+                selling_price=p.selling_price,
+                current_stock=total_stock,
+                reorder_level=p.reorder_level,
+                lead_time_days=p.lead_time_days,
+                stock_value=round(total_stock * p.purchase_price, 2),
+                stock_status=_compute_stock_status(total_stock, p.reorder_level, max_level),
+                is_demo=p.is_demo,
+                created_at=p.created_at,
+            )
+        )
 
     if stock_status:
         items = [i for i in items if i.stock_status.lower() == stock_status.lower()]

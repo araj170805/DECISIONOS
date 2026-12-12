@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import random
+import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -266,49 +267,42 @@ def seed_demo_organization(
         db.flush()
         customers.append(cust)
 
-    # 6. Historical 45-day daily sales so analytics & forecasting have real time series
+    # 6. Historical 45-day daily sales (batch-constructed with pre-assigned UUIDs for fast single-flush insert)
     sale_counter = 1000
+    sales_batch: list[Sale] = []
+    sale_items_batch: list[SaleItem] = []
+    wh_products_map: dict[str, list[Product]] = {}
+    for p in products:
+        if p.warehouse_id:
+            wh_products_map.setdefault(p.warehouse_id, []).append(p)
+
     for day_offset in range(44, -1, -1):
         sale_dt = (now - timedelta(days=day_offset)).replace(hour=14, minute=0, second=0, microsecond=0)
-        # Slight upward trend for recent 14 days on fast-moving items
         trend_boost = 1.18 if day_offset < 14 else 1.0
-        # Add 2 sales orders per day across warehouses
         for wh in warehouses:
-            wh_prods = [p for p in products if p.warehouse_id == wh.id]
+            wh_prods = wh_products_map.get(wh.id, [])
             if not wh_prods:
                 continue
             sale_counter += 1
             cust = rng.choice(customers)
-            sale = Sale(
-                organization_id=organization_id,
-                warehouse_id=wh.id,
-                customer_id=cust.id,
-                sale_number=f"SALE-DEMO-{sale_counter}",
-                sale_date=sale_dt,
-                total_amount=0.0,
-                total_cost=0.0,
-                channel=rng.choice(["Online", "B2B Direct", "Retail POS"]),
-                is_demo=True,
-            )
-            db.add(sale)
-            db.flush()
+            sale_id = str(uuid.uuid4())
 
             total_amt = 0.0
             total_cst = 0.0
             for prod in wh_prods:
                 base_rate = daily_rates[prod.id]
-                # Distribute roughly across days with Poisson-like jitter
-                qty = max(0, int(round((base_rate / 1.0) * trend_boost * rng.uniform(0.65, 1.35))))
+                qty = max(0, int(round(base_rate * trend_boost * rng.uniform(0.65, 1.35))))
                 if day_offset in (10, 11) and prod.sku == "SKU-EL-101":
-                    qty += 5  # noticeable demand spike pattern for anomaly analysis
+                    qty += 5
                 if qty == 0:
                     continue
                 line_total = round(qty * prod.selling_price, 2)
                 line_cost = round(qty * prod.purchase_price, 2)
-                db.add(
+                sale_items_batch.append(
                     SaleItem(
+                        id=str(uuid.uuid4()),
                         organization_id=organization_id,
-                        sale_id=sale.id,
+                        sale_id=sale_id,
                         product_id=prod.id,
                         quantity=qty,
                         unit_price=prod.selling_price,
@@ -319,8 +313,24 @@ def seed_demo_organization(
                 )
                 total_amt += line_total
                 total_cst += line_cost
-            sale.total_amount = round(total_amt, 2)
-            sale.total_cost = round(total_cst, 2)
+
+            sales_batch.append(
+                Sale(
+                    id=sale_id,
+                    organization_id=organization_id,
+                    warehouse_id=wh.id,
+                    customer_id=cust.id,
+                    sale_number=f"SALE-DEMO-{sale_counter}",
+                    sale_date=sale_dt,
+                    total_amount=round(total_amt, 2),
+                    total_cost=round(total_cst, 2),
+                    channel=rng.choice(["Online", "B2B Direct", "Retail POS"]),
+                    is_demo=True,
+                )
+            )
+    db.add_all(sales_batch)
+    db.flush()
+    db.add_all(sale_items_batch)
 
     # 7. Active Customer Delivery Orders (for Logistics route planning)
     for idx, cust in enumerate(customers):
